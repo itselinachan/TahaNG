@@ -1,0 +1,104 @@
+name: Build TahaNG APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+
+permissions:
+  contents: write
+
+env:
+  NDK_VERSION: '30.0.16248370'
+  XRAY_TAG: 'v26.12.22'
+  HEV_COMMIT: '74a76b9eca60f34b72f333f8664d353a0c9adf20'
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Fetch native engine sources
+        run: |
+          rm -rf AndroidLibXrayLite hev-socks5-tunnel
+          git clone --filter=blob:none https://github.com/2dust/AndroidLibXrayLite.git AndroidLibXrayLite
+          git -C AndroidLibXrayLite checkout 00e805b705cbdb1bd935450e62bdf56558241e3c
+          git clone --filter=blob:none https://github.com/heiher/hev-socks5-tunnel.git hev-socks5-tunnel
+          git -C hev-socks5-tunnel checkout "${HEV_COMMIT}"
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v4
+        with:
+          log-accepted-android-sdk-licenses: false
+          cmdline-tools-version: '14742923'
+          packages: 'platforms;android-37.1 build-tools;37.0.0 platform-tools'
+
+      - name: Install NDK
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            --channel=0 --install "ndk;$NDK_VERSION" > /dev/null
+          echo "NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
+
+      - name: Build libhevtun
+        run: |
+          bash compile-hevtun.sh
+          cp -r libs app/
+
+      - name: Download libv2ray.aar
+        run: |
+          mkdir -p app/libs
+          curl -fL --retry 3 -o app/libs/libv2ray.aar \
+            "https://github.com/2dust/AndroidLibXrayLite/releases/download/${XRAY_TAG}/libv2ray.aar"
+          ls -la app/libs/libv2ray.aar
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Generate signing keystore
+        run: |
+          keytool -genkeypair -v -keystore taha-release.jks -alias taha \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -storepass taha1234 -keypass taha1234 \
+            -dname "CN=TahaNG, OU=Taha, O=TahaNG, L=Tehran, C=IR"
+
+      - name: Build TahaNG APK
+        run: |
+          echo "sdk.dir=${ANDROID_HOME}" > local.properties
+          chmod +x gradlew
+          ./gradlew :app:assemblePlaystoreRelease \
+            -PABI_FILTERS=arm64-v8a \
+            -PNDK_VERSION="$NDK_VERSION" \
+            -Pandroid.injected.signing.store.file="$PWD/taha-release.jks" \
+            -Pandroid.injected.signing.store.password=taha1234 \
+            -Pandroid.injected.signing.key.alias=taha \
+            -Pandroid.injected.signing.key.password=taha1234 \
+            --no-daemon --stacktrace
+
+      - name: Collect outputs
+        run: |
+          find app/build/outputs/apk -name '*.apk' -print
+          mkdir -p dist
+          cp app/build/outputs/apk/playstore/release/*.apk dist/
+          cp taha-release.jks dist/ 2>/dev/null || true
+          ls -la dist
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: TahaNG-apk-arm64-v8a
+          path: dist/*
+          if-no-files-found: error
+
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! gh release view v1.0.0 > /dev/null 2>&1; then
+            gh release create v1.0.0 --title "TahaNG 1.0.0" --notes "First TahaNG build: Obsidian Aurora UI + Aether smart route."
+          fi
+          gh release upload v1.0.0 dist/*.apk --clobber
