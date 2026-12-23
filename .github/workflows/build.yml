@@ -27,6 +27,7 @@ jobs:
           git -C AndroidLibXrayLite checkout 00e805b705cbdb1bd935450e62bdf56558241e3c
           git clone --filter=blob:none https://github.com/heiher/hev-socks5-tunnel.git hev-socks5-tunnel
           git -C hev-socks5-tunnel checkout "${HEV_COMMIT}"
+          git -C hev-socks5-tunnel submodule update --init --recursive --depth 1
 
       - name: Setup Android SDK
         uses: android-actions/setup-android@v4
